@@ -87,6 +87,15 @@ uv run mypy --strict src/sheppy/
 uv run ruff check src/ tests/
 ```
 
+To run the same suite against a real three-node Redis Cluster:
+
+```bash
+docker compose -f docker-compose.test.yml up -d redis-cluster
+docker compose -f docker-compose.test.yml up -d --wait redis-node-1 redis-node-2 redis-node-3
+SHEPPY_TEST_REDIS_URL=redis+cluster://127.0.0.1:7000 uv run pytest tests/ --tb=short -ra
+docker compose -f docker-compose.test.yml --profile cluster down -v
+```
+
 ## License
 
 MIT. See [LICENSE](LICENSE).

@@ -8,6 +8,7 @@ from typing import Any, cast
 
 try:
     import redis.asyncio as redis
+    from redis import VERSION as redis_version
 except ImportError as e:
     raise ImportError(
         "Redis backend requires redis package. "
@@ -41,6 +42,7 @@ class RedisBackend(Backend):
         consumer_group: str = "workers",
         ttl: int | None = 30 * 24 * 60 * 60,  # 30 days
         error_ttl: TTLValue = "inherit",
+        cluster: bool = False,
         **kwargs: Any
     ):
         validate_backend_ttl(ttl, error_ttl)
@@ -49,25 +51,30 @@ class RedisBackend(Backend):
         self.consumer_name = generate_unique_worker_id("consumer")
         self.ttl = ttl
         self.error_ttl = error_ttl
+        self.cluster = cluster
         self.redis_kwargs = kwargs
 
-        self._client: redis.Redis | None = None
+        self._client: redis.Redis | redis.RedisCluster | None = None
         self._pool: redis.ConnectionPool | None = None
         self._pending_messages: dict[str, tuple[str, str]] = {}  # task_id -> (queue_name, message_id)
         self._initialized_groups: set[str] = set()
         self._results_stream_ttl = 60
 
     async def connect(self) -> None:
+        if self.cluster and redis_version[:2] < (7, 4):
+            raise BackendError("Redis Cluster support requires redis>=7.4")
+
         try:
-            self._pool = redis.ConnectionPool.from_url(
-                self.url,
-                #decode_responses=self.decode_responses,
-                #max_connections=self.max_connections,
-                #protocol=3,  # enable RESP version 3
-                socket_timeout=None,  # redis-py >= 8.0 sets this to "5s" (was "None") which breaks blocking wait (pop(), etc)
-                **self.redis_kwargs
-            )
-            self._client = redis.Redis.from_pool(self._pool)
+            connection_kwargs = {
+                # redis-py >= 8.0 sets this to "5s" (was "None") which breaks blocking wait (pop(), etc)
+                "socket_timeout": None,
+                **self.redis_kwargs,
+            }
+            if self.cluster:
+                self._client = redis.RedisCluster.from_url(self.url, **connection_kwargs)
+            else:
+                self._pool = redis.ConnectionPool.from_url(self.url, **connection_kwargs)
+                self._client = redis.Redis.from_pool(self._pool)
             await self._client.ping()
         except Exception as e:
             self._client = None
@@ -84,31 +91,36 @@ class RedisBackend(Backend):
 
     @property
     def is_connected(self) -> bool:
-        return self._client is not None and self._pool is not None
+        return self._client is not None and (self.cluster or self._pool is not None)
+
+    def _queue_key(self, queue_name: str, namespace: str) -> str:
+        if self.cluster:
+            return f"sheppy:{namespace}:{{{queue_name}}}"
+        return f"sheppy:{namespace}:{queue_name}"
 
     def _tasks_metadata_key(self, queue_name: str) -> str:
         """Task Metadata (key prefix)"""
-        return f"sheppy:tasks:{queue_name}"
+        return self._queue_key(queue_name, "tasks")
 
     def _scheduled_tasks_key(self, queue_name: str) -> str:
         """Scheduled tasks (sorted set)"""
-        return f"sheppy:scheduled:{queue_name}"
+        return self._queue_key(queue_name, "scheduled")
 
     def _cron_tasks_key(self, queue_name: str) -> str:
         """Cron tasks (hset)"""
-        return f"sheppy:cron:{queue_name}"
+        return self._queue_key(queue_name, "cron")
 
     def _workflows_key(self, queue_name: str) -> str:
         """Workflow metadata (hset)"""
-        return f"sheppy:workflows:metadata:{queue_name}"
+        return self._queue_key(queue_name, "workflows:metadata")
 
     def _workflow_pending_index_key(self, queue_name: str) -> str:
         """Index of pending workflow IDs (set)"""
-        return f"sheppy:workflows:pending:{queue_name}"
+        return self._queue_key(queue_name, "workflows:pending")
 
     def _finished_workflows_key(self, queue_name: str) -> str:
         """Notifications about finished workflows (stream)"""
-        return f"sheppy:workflows:finished:{queue_name}"
+        return self._queue_key(queue_name, "workflows:finished")
 
     def _queues_registry_key(self) -> str:
         """Registry of all queue names and their metadata (hset)"""
@@ -116,35 +128,35 @@ class RedisBackend(Backend):
 
     def _pending_tasks_key(self, queue_name: str) -> str:
         """Queued tasks to be processed (stream)"""
-        return f"sheppy:pending:{queue_name}"
+        return self._queue_key(queue_name, "pending")
 
     def _pending_index_key(self, queue_name: str) -> str:
         """Index of unclaimed pending tasks: task_id -> stream message_id (hash)"""
-        return f"sheppy:pending_ids:{queue_name}"
+        return self._queue_key(queue_name, "pending_ids")
 
     def _finished_tasks_key(self, queue_name: str) -> str:
         """Notifications about finished tasks (stream)"""
-        return f"sheppy:finished:{queue_name}"
+        return self._queue_key(queue_name, "finished")
 
     def _completed_counter_key(self, queue_name: str) -> str:
         """Cumulative count of completed tasks (string/integer)"""
-        return f"sheppy:completed:{queue_name}"
+        return self._queue_key(queue_name, "completed")
 
     def _worker_metadata_key(self, queue_name: str) -> str:
         """Worker Metadata (key prefix)"""
-        return f"sheppy:workers:{queue_name}"
+        return self._queue_key(queue_name, "workers")
 
     def _rate_limit_key(self, queue_name: str) -> str:
-        return f"sheppy:ratelimit:{queue_name}"
+        return self._queue_key(queue_name, "ratelimit")
 
     def _sliding_window_key(self, queue_name: str, key: str) -> str:
-        return f"sheppy:ratelimit:{queue_name}:sw:{key}"
+        return f"{self._queue_key(queue_name, 'ratelimit')}:sw:{key}"
 
     def _rate_limit_slot_key(self, queue_name: str, key: str) -> str:
-        return f"sheppy:ratelimit:{queue_name}:slot:{key}"
+        return f"{self._queue_key(queue_name, 'ratelimit')}:slot:{key}"
 
     @property
-    def client(self) -> redis.Redis:
+    def client(self) -> redis.Redis | redis.RedisCluster:
         if not self._client:
             raise BackendError("Not connected to Redis")
         return self._client
@@ -189,7 +201,7 @@ class RedisBackend(Backend):
                         pipe.set(f"{tasks_metadata_key}:{t['id']}", _task_data)
 
                     # add to pending stream
-                    xadd_positions.append(len(pipe.command_stack))
+                    xadd_positions.append(len(pipe))
                     pipe.xadd(pending_tasks_key, {"data": _task_data})
 
                 res = await pipe.execute()
@@ -367,7 +379,7 @@ class RedisBackend(Backend):
                 # update task metadata with the results
                 pipe.set(f"{tasks_metadata_key}:{task_data['id']}", json.dumps(task_data), ex=resolve_metadata_ttl(task_data, ttl=self.ttl, error_ttl=self.error_ttl))
                 # add to finished stream for get_result notifications
-                if task_data["finished_at"] is not None:  # only send notification on finished task (for retriable tasks we continue to wait)
+                if task_data["finished_at"] is not None:  # only send notification on finished task (for retriable tasks we continue to wait)
                     pipe.xadd(finished_tasks_key, {"task_id": task_data["id"]}, minid=min_id)
                     pipe.incr(self._completed_counter_key(queue_name))
                 # ack and delete the task from the stream (cleanup)

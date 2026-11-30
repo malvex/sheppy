@@ -4,6 +4,7 @@ from datetime import timedelta
 import pytest
 
 from sheppy import Queue, RedisBackend, Worker, task
+from tests.conftest import TEST_REDIS_URL, create_redis_backend, flush_redis
 
 
 @task
@@ -38,21 +39,21 @@ def ttl_fail_task_override_to_none() -> int:
 
 @pytest.fixture
 async def redis_backend():
-    backend = RedisBackend(url="redis://localhost:6379/0", ttl=1, error_ttl=5)
+    backend = create_redis_backend(ttl=1, error_ttl=5)
     await backend.connect()
-    await backend._client.flushdb()
+    await flush_redis(backend)
     yield backend
-    await backend._client.flushdb()
+    await flush_redis(backend)
     await backend.disconnect()
 
 
 @pytest.fixture
 async def redis_backend_no_error_ttl():
-    backend = RedisBackend(url="redis://localhost:6379/0", ttl=10, error_ttl=None)
+    backend = create_redis_backend(ttl=10, error_ttl=None)
     await backend.connect()
-    await backend._client.flushdb()
+    await flush_redis(backend)
     yield backend
-    await backend._client.flushdb()
+    await flush_redis(backend)
     await backend.disconnect()
 
 
@@ -97,42 +98,42 @@ class TestRedisTTLWellKindaUnitTestRatherThanIntegrationButItConnectsToRealRedis
         assert await queue.add(t := ttl_success_task()) is t
         await worker.work(max_tasks=1)
 
-        ttl = await queue.backend._client.ttl(f"sheppy:tasks:{QUEUE_NAME}:{t.id}")
+        ttl = await queue.backend._client.ttl(f"{queue.backend._tasks_metadata_key(QUEUE_NAME)}:{t.id}")
         assert 0 < ttl <= 1
 
     async def test_failed_task_uses_error_ttl(self, queue: Queue, worker: Worker):
         assert await queue.add(t := ttl_fail_task()) is t
         await worker.work(max_tasks=1)
 
-        ttl = await queue.backend._client.ttl(f"sheppy:tasks:{QUEUE_NAME}:{t.id}")
+        ttl = await queue.backend._client.ttl(f"{queue.backend._tasks_metadata_key(QUEUE_NAME)}:{t.id}")
         assert 2 < ttl <= 5
 
     async def test_completed_task_uses_success_ttl_override(self, queue: Queue, worker: Worker):
         assert await queue.add(t := ttl_success_task_override()) is t
         await worker.work(max_tasks=1)
 
-        ttl = await queue.backend._client.ttl(f"sheppy:tasks:{QUEUE_NAME}:{t.id}")
+        ttl = await queue.backend._client.ttl(f"{queue.backend._tasks_metadata_key(QUEUE_NAME)}:{t.id}")
         assert 1 < ttl <= 5
 
     async def test_failed_task_uses_error_ttl_override(self, queue: Queue, worker: Worker):
         assert await queue.add(t := ttl_fail_task_override()) is t
         await worker.work(max_tasks=1)
 
-        ttl = await queue.backend._client.ttl(f"sheppy:tasks:{QUEUE_NAME}:{t.id}")
+        ttl = await queue.backend._client.ttl(f"{queue.backend._tasks_metadata_key(QUEUE_NAME)}:{t.id}")
         assert 10 < ttl <= 50
 
     async def test_completed_task_uses_success_ttl_override_to_none(self, queue: Queue, worker: Worker):
         assert await queue.add(t := ttl_success_task_override_to_none()) is t
         await worker.work(max_tasks=1)
 
-        ttl = await queue.backend._client.ttl(f"sheppy:tasks:{QUEUE_NAME}:{t.id}")
+        ttl = await queue.backend._client.ttl(f"{queue.backend._tasks_metadata_key(QUEUE_NAME)}:{t.id}")
         assert ttl == -1  # redis returns -1 for keys with no expiration
 
     async def test_failed_task_uses_error_ttl_override_to_none(self, queue: Queue, worker: Worker):
         assert await queue.add(t := ttl_fail_task_override_to_none()) is t
         await worker.work(max_tasks=1)
 
-        ttl = await queue.backend._client.ttl(f"sheppy:tasks:{QUEUE_NAME}:{t.id}")
+        ttl = await queue.backend._client.ttl(f"{queue.backend._tasks_metadata_key(QUEUE_NAME)}:{t.id}")
         assert ttl == -1
 
     async def test_error_ttl_none_means_no_expiration(self, redis_backend_no_error_ttl: RedisBackend):
@@ -145,19 +146,19 @@ class TestRedisTTLWellKindaUnitTestRatherThanIntegrationButItConnectsToRealRedis
         assert await queue.add(t := ttl_fail_task()) is t
         await worker.work(max_tasks=1)
 
-        ttl = await queue.backend._client.ttl(f"sheppy:tasks:{QUEUE_NAME}:{t.id}")
+        ttl = await queue.backend._client.ttl(f"{queue.backend._tasks_metadata_key(QUEUE_NAME)}:{t.id}")
         assert ttl == -1
 
 
 async def test_producer_backend_defaults_win_over_worker():
     queue = Queue(
-        "redis://localhost:6379/0",
+        TEST_REDIS_URL,
         name=QUEUE_NAME,
         backend_kwargs={"ttl": 1, "error_ttl": 5},
     )
-    worker_backend = RedisBackend(url="redis://localhost:6379/0", ttl=100, error_ttl=100)
+    worker_backend = create_redis_backend(ttl=100, error_ttl=100)
     await queue.backend.connect()
-    await queue.backend._client.flushdb()
+    await flush_redis(queue.backend)
     worker = Worker(QUEUE_NAME, worker_backend)
     worker._blocking_timeout = 0.001
     worker._scheduler_polling_interval = 0.001
@@ -175,12 +176,12 @@ async def test_producer_backend_defaults_win_over_worker():
         assert tasks[failure.id].config.ttl == 1
         assert tasks[failure.id].config.error_ttl == 5
 
-        success_ttl = await queue.backend._client.ttl(f"sheppy:tasks:{QUEUE_NAME}:{success.id}")
-        failure_ttl = await queue.backend._client.ttl(f"sheppy:tasks:{QUEUE_NAME}:{failure.id}")
+        success_ttl = await queue.backend._client.ttl(f"{queue.backend._tasks_metadata_key(QUEUE_NAME)}:{success.id}")
+        failure_ttl = await queue.backend._client.ttl(f"{queue.backend._tasks_metadata_key(QUEUE_NAME)}:{failure.id}")
         assert 0 < success_ttl <= 1
         assert 0 < failure_ttl <= 5
     finally:
-        await queue.backend._client.flushdb()
+        await flush_redis(queue.backend)
         await queue.backend.disconnect()
         await worker_backend.disconnect()
 

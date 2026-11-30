@@ -1,3 +1,4 @@
+import os
 import signal
 from collections.abc import AsyncGenerator
 from datetime import datetime, timezone
@@ -9,10 +10,24 @@ from sheppy import CURRENT_TASK, Queue, Task, Worker, task
 from sheppy._backend.base import Backend
 from sheppy._backend.memory import InMemoryBackend
 from sheppy._backend.redis import RedisBackend
+from sheppy._queue import _create_backend_from_url
 from tests.utils import WorkerInstanceProcess
 
 TEST_QUEUE_NAME = "pytest"
 TEST_TIMEOUT_SECONDS = 30
+TEST_REDIS_URL = os.getenv("SHEPPY_TEST_REDIS_URL")
+BACKEND_STR = TEST_REDIS_URL or "redis://127.0.0.1:6379/5"
+TEST_REDIS_URL = TEST_REDIS_URL or "redis://localhost:6379/0"
+
+
+def create_redis_backend(**kwargs) -> RedisBackend:
+    backend = _create_backend_from_url(TEST_REDIS_URL, kwargs)
+    assert isinstance(backend, RedisBackend)
+    return backend
+
+
+async def flush_redis(backend: RedisBackend) -> None:
+    await backend.client.flushdb()
 
 
 def _fail_on_test_timeout(_signum, _frame):
@@ -48,9 +63,9 @@ async def backend(request: pytest.FixtureRequest) -> AsyncGenerator[Backend, Non
 
     elif request.param == "redis":
 
-        backend = RedisBackend(url="redis://localhost:6379/0", consumer_group="pytest")
+        backend = create_redis_backend(consumer_group="pytest")
         await backend.connect()
-        await backend._client.flushdb()
+        await flush_redis(backend)
         await backend.disconnect()
 
     else:
@@ -66,7 +81,7 @@ async def worker_backend(backend: Backend) -> AsyncGenerator[Backend, None]:
         yield backend
 
     elif isinstance(backend, RedisBackend):
-        worker_backend = RedisBackend(url=backend.url, consumer_group=backend.consumer_group)
+        worker_backend = RedisBackend(url=backend.url, consumer_group=backend.consumer_group, cluster=backend.cluster)
         yield worker_backend
         await worker_backend.disconnect()
 
@@ -89,9 +104,6 @@ async def worker(worker_backend: Backend) -> Worker:
 @pytest_asyncio.fixture
 async def queue(backend: Backend) -> Queue:
     return Queue(backend, TEST_QUEUE_NAME)
-
-
-BACKEND_STR = "redis://127.0.0.1:6379/5"
 
 
 @pytest_asyncio.fixture(scope="function")
