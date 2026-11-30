@@ -7,5 +7,79 @@ services:
       - redis_data:/data
     command: redis-server --appendonly yes
 
+  redis-node-1:
+    image: redis:7.4-bookworm
+    profiles: ["cluster"]
+    ports:
+      - "7000:7000"
+      - "7001:7001"
+      - "7002:7002"
+    command: >-
+      redis-server --port 7000 --cluster-enabled yes
+      --cluster-config-file nodes.conf --cluster-node-timeout 5000
+      --cluster-announce-ip 127.0.0.1 --cluster-announce-port 7000
+      --cluster-announce-bus-port 17000 --appendonly no --save ""
+
+    healthcheck:
+      test: ["CMD", "redis-cli", "--cluster", "check", "127.0.0.1:7000"]
+      interval: 1s
+      timeout: 5s
+      retries: 60
+
+  redis-node-2:
+    image: redis:7.4-bookworm
+    profiles: ["cluster"]
+    network_mode: service:redis-node-1
+    depends_on:
+      - redis-node-1
+    command: >-
+      redis-server --port 7001 --cluster-enabled yes
+      --cluster-config-file nodes.conf --cluster-node-timeout 5000
+      --cluster-announce-ip 127.0.0.1 --cluster-announce-port 7001
+      --cluster-announce-bus-port 17001 --appendonly no --save ""
+    healthcheck:
+      test: ["CMD", "redis-cli", "-p", "7001", "ping"]
+      interval: 1s
+      timeout: 5s
+      retries: 60
+
+  redis-node-3:
+    image: redis:7.4-bookworm
+    profiles: ["cluster"]
+    network_mode: service:redis-node-1
+    depends_on:
+      - redis-node-1
+    command: >-
+      redis-server --port 7002 --cluster-enabled yes
+      --cluster-config-file nodes.conf --cluster-node-timeout 5000
+      --cluster-announce-ip 127.0.0.1 --cluster-announce-port 7002
+      --cluster-announce-bus-port 17002 --appendonly no --save ""
+    healthcheck:
+      test: ["CMD", "redis-cli", "-p", "7002", "ping"]
+      interval: 1s
+      timeout: 5s
+      retries: 60
+
+  redis-cluster:
+    image: redis:7.4-bookworm
+    profiles: ["cluster"]
+    network_mode: service:redis-node-1
+    depends_on:
+      - redis-node-1
+      - redis-node-2
+      - redis-node-3
+    command: |
+      sh -c '
+        set -e
+        until redis-cli -p 7000 ping > /dev/null 2>&1; do sleep 0.1; done
+        until redis-cli -p 7001 ping > /dev/null 2>&1; do sleep 0.1; done
+        until redis-cli -p 7002 ping > /dev/null 2>&1; do sleep 0.1; done
+        if ! redis-cli --cluster check 127.0.0.1:7000 > /dev/null 2>&1; then
+          redis-cli --cluster create 127.0.0.1:7000 127.0.0.1:7001 127.0.0.1:7002 --cluster-replicas 0 --cluster-yes
+        fi
+        redis-cli --cluster check 127.0.0.1:7000
+      '
+
+
 volumes:
   redis_data:

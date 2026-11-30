@@ -305,7 +305,7 @@ async def test_get_stale_messages_skips_undecodable_entries(backend: Backend):
     await backend.client.xreadgroup(backend.consumer_group, "crashed-consumer", {pending_key: ">"}, count=10)
     await asyncio.sleep(0.05)
 
-    worker = RedisBackend(url=backend.url, consumer_group=backend.consumer_group)
+    worker = RedisBackend(url=backend.url, consumer_group=backend.consumer_group, cluster=backend.cluster)
     await worker.connect()
     try:
         assert await worker.get_stale_messages(Q, min_idle_ms=1) == [t1, t2]

@@ -28,6 +28,11 @@ def _create_backend_from_url(url: str, backend_kwargs: dict[str, Any] | None = N
 
     scheme = parsed.scheme.lower()
 
+    if scheme in ("redis+cluster", "rediss+cluster"):
+        scheme = scheme.removesuffix("+cluster")
+        url = parsed._replace(scheme=scheme).geturl()
+        options["cluster"] = True
+
     if scheme in ("redis", "rediss"):
         # circular import
         from ._backend.redis import RedisBackend  # noqa: PLC0415
@@ -329,6 +334,7 @@ class Queue:
         backend: An instance of task backend (e.g. `sheppy.RedisBackend`),<br>
                  or a URL string to automatically infer a backend:<br>
                  - `redis://host:port` or `rediss://host:port` (TLS) for RedisBackend<br>
+                 - `redis+cluster://host:port` or `rediss+cluster://host:port` (TLS) for Redis Cluster<br>
                  - `memory://` for InMemoryBackend<br>
                  If not provided, uses `SHEPPY_BACKEND_URL` environment variable.
         name: Name of the queue. Defaults to `SHEPPY_QUEUE` env var or "default".

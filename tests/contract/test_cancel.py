@@ -185,7 +185,7 @@ class TestPendingIndexRedis:
         if not isinstance(backend, RedisBackend):
             pytest.skip("pending index is Redis-specific")
 
-        index_key = f"sheppy:pending_ids:{queue.name}"
+        index_key = backend._pending_index_key(queue.name)
 
         t = simple_async_task(1, 2)
         await queue.add(t)
@@ -201,7 +201,7 @@ class TestPendingIndexRedis:
         if not isinstance(backend, RedisBackend):
             pytest.skip("pending index is Redis-specific")
 
-        index_key = f"sheppy:pending_ids:{queue.name}"
+        index_key = backend._pending_index_key(queue.name)
 
         t = simple_async_task(1, 2)
         await queue.add(t)
@@ -213,7 +213,7 @@ class TestPendingIndexRedis:
         if not isinstance(backend, RedisBackend):
             pytest.skip("this race is Redis-specific")
 
-        index_key = f"sheppy:pending_ids:{queue.name}"
+        index_key = backend._pending_index_key(queue.name)
 
         t = simple_async_task(1, 2)
         await queue.add(t)
@@ -250,5 +250,5 @@ async def test_cancelled_task_uses_error_ttl(queue: Queue, backend: Backend):
     await queue.add(t)
     await queue.experimental.cancel(t)
 
-    ttl = await backend.client.ttl(f"sheppy:tasks:{queue.name}:{t.id}")
+    ttl = await backend.client.ttl(f"{backend._tasks_metadata_key(queue.name)}:{t.id}")
     assert ttl > 0

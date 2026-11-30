@@ -26,6 +26,23 @@ class TestBackendInference:
         assert isinstance(queue.backend, RedisBackend)
         assert queue.backend.url == "rediss://localhost:6379"
 
+    def test_redis_cluster_url(self):
+        queue = Queue("redis+cluster://localhost:7000")
+        assert isinstance(queue.backend, RedisBackend)
+        assert queue.backend.cluster is True
+        assert queue.backend.url == "redis://localhost:7000"
+
+    def test_rediss_cluster_url(self):
+        queue = Queue("rediss+cluster://localhost:7000")
+        assert isinstance(queue.backend, RedisBackend)
+        assert queue.backend.cluster is True
+        assert queue.backend.url == "rediss://localhost:7000"
+
+    def test_redis_cluster_backend_kwargs(self):
+        queue = Queue("redis://localhost:7000", backend_kwargs={"cluster": True})
+        assert isinstance(queue.backend, RedisBackend)
+        assert queue.backend.cluster is True
+
     def test_memory_url(self):
         queue = Queue("memory://")
         assert isinstance(queue.backend, InMemoryBackend)
