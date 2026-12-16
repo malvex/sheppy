@@ -320,6 +320,58 @@ async def test_get_stale_messages_skips_undecodable_entries(backend: Backend):
         await worker.disconnect()
 
 
+async def _xgroup_create_calls(backend: RedisBackend) -> int:
+    stats = await backend.client.info("commandstats")
+    return int(stats.get("cmdstat_xgroup|create", {}).get("calls", 0))
+
+
+async def test_consumer_group_creation_is_cached(backend: Backend):
+    if not isinstance(backend, RedisBackend):
+        pytest.skip(reason="only the redis backend uses consumer groups")
+
+    await backend.connect()
+    other = RedisBackend(url=backend.url, consumer_group=backend.consumer_group)
+    await other.connect()
+    try:
+        # the first backend creates the group, the second one gets BUSYGROUP
+        await backend.pop(Q, timeout=0.01)
+        await other.pop(Q, timeout=0.01)
+
+        before = await _xgroup_create_calls(other)
+        for _ in range(5):
+            await other.pop(Q, timeout=0.01)
+            await backend.pop(Q, timeout=0.01)
+        assert await _xgroup_create_calls(other) == before
+    finally:
+        await other.disconnect()
+
+
+async def test_consumer_group_creation_reports_errors(backend: Backend):
+    if not isinstance(backend, RedisBackend):
+        pytest.skip(reason="only the redis backend uses consumer groups")
+
+    await backend.connect()
+    await backend.client.set(backend._pending_tasks_key(Q), "not a stream")
+
+    with pytest.raises(BackendError, match="WRONGTYPE"):
+        await backend.get_pending(Q)
+
+
+async def test_finished_stream_has_no_consumer_group(backend: Backend):
+    if not isinstance(backend, RedisBackend):
+        pytest.skip(reason="only the redis backend uses consumer groups")
+
+    t = _apply_ttl_defaults_to_data(simple_async_task(1, 2).model_dump(mode="json"))
+    t["finished_at"] = datetime.now(timezone.utc).isoformat()
+
+    await backend.connect()
+    assert await backend.store_result(Q, t)
+
+    # nothing reads the finished stream through a group
+    assert await backend.client.xinfo_groups(backend._finished_tasks_key(Q)) == []
+    assert (await backend.get_results(Q, [t["id"]], timeout=0.01))[t["id"]]["id"] == t["id"]
+
+
 async def test_get_pending(backend: Backend):
     t1 = _apply_ttl_defaults_to_data(simple_async_task(1, 2).model_dump(mode="json"))
     t2 = _apply_ttl_defaults_to_data(simple_async_task(3, 4).model_dump(mode="json"))
