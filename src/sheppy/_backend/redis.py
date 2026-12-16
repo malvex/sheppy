@@ -350,8 +350,6 @@ class RedisBackend(Backend):
         finished_tasks_key = self._finished_tasks_key(queue_name)
         pending_tasks_key = self._pending_tasks_key(queue_name)
 
-        await self._ensure_consumer_group(finished_tasks_key)
-
         message_id = None
         if task_data["id"] in self._pending_messages:
             stored_queue, message_id = self._pending_messages[task_data["id"]]
@@ -667,12 +665,11 @@ class RedisBackend(Backend):
         try:
             # id="0" = start from beginning to include existing messages
             await self.client.xgroup_create(stream_key, self.consumer_group, id="0", mkstream=True)
-        except redis.ResponseError:
-            # group already exists, ignore
-            pass
-        else:
-            # only set as initiated when we actually finished xgroup_create call
-            self._initialized_groups.add(stream_key)
+        except redis.ResponseError as e:
+            if not str(e).startswith("BUSYGROUP"):
+                raise BackendError(f"Failed to create consumer group: {e}") from e
+
+        self._initialized_groups.add(stream_key)
 
     async def list_queues(self) -> dict[str, int]:
         queue_names = await self.client.hkeys(self._queues_registry_key())
